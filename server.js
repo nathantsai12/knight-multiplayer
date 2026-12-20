@@ -9,7 +9,7 @@ const { WebSocketServer } = require('ws');
 const PORT = process.env.PORT || 3000;
 const TEST = process.env.KNIGHT_TEST === '1';
 const CFG = {
-  tickMs: 100, regenMs: 5000, playerSpeed: 218,
+  tickMs: 50, regenMs: 5000, playerSpeed: 218, // tick 20Hz snapshot（怪物步距/遊走機率已換算，速度不變）
   hpGain: [5, 10], mpGain: [1, 5],
   skills: {
     power: { name: '強力一擊', mult: 2.25, mp: 8, cd: 4000 },
@@ -341,7 +341,7 @@ const server=http.createServer((req,res)=>{
   if(!fp.startsWith(path.join(__dirname,'public'))){res.writeHead(403);return res.end('forbidden');}
   fs.readFile(fp,(err,data)=>{if(err){res.writeHead(404);return res.end('not found');}
     const ext=path.extname(fp);
-    res.writeHead(200,{'Content-Type':MIME[ext]||'application/octet-stream','Cache-Control':ext==='.html'?'no-cache':'public, max-age=86400'});
+    res.writeHead(200,{'Content-Type':MIME[ext]||'application/octet-stream','Cache-Control':ext==='.html'?'no-cache':'public, max-age=86400, immutable','Content-Length':data.length});
     res.end(data);});
 });
 
@@ -352,20 +352,43 @@ function meData(p){return{t:'me',id:p.id,name:p.name,level:p.level,exp:p.exp,gol
   equipment:p.equipment,backpack:p.backpack,red:p.red,blue:p.blue,wscroll:p.wscroll,ascroll:p.ascroll,
   teleport:p.teleport,zone:p.zone,bagSlots:bagSlots(p),bagMax:CFG.backpackMax,
   prices:CFG.prices,skills:CFG.skills};}
+function sendMe(p){
+  const data=meData(p),json=JSON.stringify(data);
+  if(p._meJson===json)return; // 內容沒變不重送（regen 每5秒呼叫）
+  p._meJson=json;
+  if(p.ws&&p.ws.readyState===1)p.ws.send(json);
+}
 function snapshotFor(p){
   const z=zones.get(p.zone);
-  return{t:'state',zone:p.zone,
-    players:[...players.values()].filter(q=>q.zone===p.zone).map(q=>({id:q.id,name:q.name,x:Math.round(q.x),y:Math.round(q.y),hp:q.hp,maxHp:q.maxHp,level:q.level,dir:q.dir})),
-    monsters:[...z.monsters.values()].map(m=>({id:m.id,kind:m.kind,name:m.name,x:Math.round(m.x),y:Math.round(m.y),hp:m.hp,maxHp:m.maxHp,dir:m.dir,boss:!!m.boss})),
+  // 靜態資料（NPC/洞口/樓梯/洞穴地圖）只在進區域後第一包送，之後省略，前端保留上一包
+  const statik=p._staticZone!==p.zone;
+  if(statik){p._staticZone=p.zone;p._metaSent=new Set();}
+  if(!p._metaSent)p._metaSent=new Set();
+  // 實體靜態欄位（名字/種類/上限血量）只送一次，之後只送 id/座標/血量/方向
+  const dyn=(key,full,dynamic)=>{
+    if(p._metaSent.has(key))return dynamic;
+    p._metaSent.add(key);return full;
+  };
+  const out={t:'state',zone:p.zone,n:(p._snapSeq=(p._snapSeq||0)+1),
+    players:[...players.values()].filter(q=>q.zone===p.zone).map(q=>dyn('p'+q.id+':'+q.name+':'+q.level+':'+q.maxHp,
+      {id:q.id,name:q.name,x:Math.round(q.x),y:Math.round(q.y),hp:q.hp,maxHp:q.maxHp,level:q.level,dir:q.dir},
+      [q.id,Math.round(q.x),Math.round(q.y),q.hp,q.dir])),
+    monsters:[...z.monsters.values()].map(m=>dyn('m'+m.id+':'+m.maxHp,
+      {id:m.id,kind:m.kind,name:m.name,x:Math.round(m.x),y:Math.round(m.y),hp:m.hp,maxHp:m.maxHp,dir:m.dir,...(m.boss?{boss:true}:{})},
+      [m.id,Math.round(m.x),Math.round(m.y),m.hp,m.dir])),
     drops:[...z.drops.values()].map(d=>({id:d.id,kind:d.kind,x:Math.round(d.x),y:Math.round(d.y),
-      rarity:d.item?.rarity,name:d.kind==='equip'?d.item.name:d.kind==='scroll'?(d.scroll==='weapon'?'武卷':'防卷'):`B${d.floor}F傳送卷`})),
-    npcs:p.zone==='field'?NPCS:[],caveEntrance:p.zone==='field'?WORLD.caveEntrance:null,
-    stairs:z.kind==='cave'?{up:z.map.up,down:z.map.down,floor:z.floor}:null,
-    map:z.kind==='cave'?{grid:z.map.grid,cell:CELL,w:CW,h:CH}:null};
+      ...(d.item?.rarity?{rarity:d.item.rarity}:{}),name:d.kind==='equip'?d.item.name:d.kind==='scroll'?(d.scroll==='weapon'?'武卷':'防卷'):`B${d.floor}F傳送卷`}))};
+  if(statik){
+    out.npcs=p.zone==='field'?NPCS:[];
+    out.caveEntrance=p.zone==='field'?WORLD.caveEntrance:null;
+    out.stairs=z.kind==='cave'?{up:z.map.up,down:z.map.down,floor:z.floor}:null;
+    out.map=z.kind==='cave'?{grid:z.map.grid,cell:CELL,w:CW,h:CH}:null;
+  }
+  return out;
 }
 function changeZone(p,zoneId,pos){
   p.zone=zoneId;p.x=pos.x;p.y=pos.y;p.targetId=null;
-  send(p,{t:'zone',zone:zoneId});send(p,meData(p));queueSave(p);
+  send(p,{t:'zone',zone:zoneId});sendMe(p);queueSave(p);
 }
 wss.on('connection',ws=>{
   let me=null;
@@ -377,7 +400,7 @@ wss.on('connection',ws=>{
       const saved=await loadSave(name);
       me=defaultPlayer(name,saved);me.id=uid('p');me.ws=ws;players.set(me.id,me);
       ws.send(JSON.stringify({t:'welcome',id:me.id,world:WORLD,saved:!!saved,zone:me.zone}));
-      send(me,meData(me));
+      sendMe(me);
       broadcastAll({t:'chat',name:'系統',text:`${name} 進入遊戲（Lv.${me.level}）`});
       return;
     }
@@ -407,7 +430,7 @@ wss.on('connection',ws=>{
         if(me.mp<sk.mp){sys(me,'MP 不足');break;}
         if(msg.skill==='heal'){me.mp-=sk.mp;me.cds.heal=now+sk.cd;
           const amt=Math.round(me.maxHp*sk.pct);me.hp=Math.min(me.maxHp,me.hp+amt);
-          broadcastZone(me.zone,{t:'fx',kind:'heal',x:me.x,y:me.y,amt,id:me.id});send(me,meData(me));break;}
+          broadcastZone(me.zone,{t:'fx',kind:'heal',x:me.x,y:me.y,amt,id:me.id});sendMe(me);break;}
         let best=null,bd=msg.skill==='fireball'?260:90;
         for(const m of z.monsters.values()){const d=dist(me,m);if(d<bd){bd=d;best=m;}}
         if(!best){sys(me,'附近沒有怪物');break;}
@@ -418,24 +441,24 @@ wss.on('connection',ws=>{
           for(const m of[...z.monsters.values()])
             if(Math.abs(m.x-best.x)<=48&&Math.abs(m.y-best.y)<=48)damageMonster(me,m,sk.mult,false);
         }
-        send(me,meData(me));break;}
+        sendMe(me);break;}
       case 'potion':{
         if(msg.kind==='red'){if(me.red<=0){sys(me,'沒有紅藥水');break;}me.red--;
           me.hp=Math.min(me.maxHp,me.hp+Math.round(me.maxHp*0.4));}
         else{if(me.blue<=0){sys(me,'沒有藍藥水');break;}me.blue--;
           me.mp=Math.min(me.maxMp,me.mp+Math.round(me.maxMp*0.5));}
-        send(me,meData(me));queueSave(me);break;}
+        sendMe(me);queueSave(me);break;}
       case 'equip':{const i=me.backpack.findIndex(it=>it.id===msg.itemId);if(i<0)break;
         const it=me.backpack.splice(i,1)[0];const old=me.equipment[it.slot];
         me.equipment[it.slot]=it;if(old)me.backpack.push(old);
-        recalc(me);sys(me,`裝備 ${it.name}`);send(me,meData(me));queueSave(me);break;}
+        recalc(me);sys(me,`裝備 ${it.name}`);sendMe(me);queueSave(me);break;}
       case 'unequip':{const it=me.equipment[msg.slot];if(!it)break;
         if(bagSlots(me)>=CFG.backpackMax){send(me,{t:'fullbag'});break;}
         delete me.equipment[msg.slot];me.backpack.push(it);recalc(me);
-        send(me,meData(me));queueSave(me);break;}
+        sendMe(me);queueSave(me);break;}
       case 'sell':{const i=me.backpack.findIndex(it=>it.id===msg.itemId);if(i<0)break;
         const it=me.backpack.splice(i,1)[0];const price=it.sell+it.enhance*150;me.gold+=price;
-        sys(me,`賣出 ${it.name}，金幣 +${price}`);send(me,meData(me));queueSave(me);break;}
+        sys(me,`賣出 ${it.name}，金幣 +${price}`);sendMe(me);queueSave(me);break;}
       case 'enhance':{ // msg.itemId, 裝備中或背包皆可
         let it=Object.values(me.equipment).find(x=>x&&x.id===msg.itemId)||me.backpack.find(x=>x.id===msg.itemId);
         if(!it)break;
@@ -457,7 +480,7 @@ wss.on('connection',ws=>{
           broadcastAll({t:'chat',name:'系統',text:`💥 ${me.name} 衝 ${it.name} +${target} 失敗，裝備消失`});
           broadcastZone(me.zone,{t:'fx',kind:'enhanceFail',x:me.x,y:me.y,id:me.id});
         }
-        send(me,meData(me));queueSave(me);break;}
+        sendMe(me);queueSave(me);break;}
       case 'npc':{const npc=NPCS.find(n=>n.id===msg.npcId);
         if(!npc||me.zone!=='field'||dist(me,npc)>110){sys(me,'離 NPC 太遠');break;}
         if(npc.role==='healer'){me.hp=me.maxHp;me.mp=me.maxMp;sys(me,'治療師恢復了你的 HP/MP');}
@@ -472,7 +495,7 @@ wss.on('connection',ws=>{
           else if(item==='weaponScroll')me.wscroll+=qty;else if(item==='armorScroll')me.ascroll+=qty;
           sys(me,`購買成功 ×${qty}，金幣 -${price*qty}`);
         }
-        send(me,meData(me));queueSave(me);break;}
+        sendMe(me);queueSave(me);break;}
       case 'portal':{ // 按按鈕才換層：伺服器驗證距離
         if(me.zone==='field'){
           if(dist(me,WORLD.caveEntrance)>110){sys(me,'離洞穴入口太遠');break;}
@@ -505,7 +528,7 @@ wss.on('connection',ws=>{
       case 'returnVillage':changeZone(me,'field',{x:290,y:300});sys(me,'回到村莊');break;
       case 'rename':{const nn=String(msg.name||'').slice(0,12).trim();
         if(nn&&nn!==me.name){const old=me.name;me.name=nn;storeSave(nn,saveData(me));
-          broadcastAll({t:'chat',name:'系統',text:`${old} 改名為 ${nn}`});send(me,meData(me));}
+          broadcastAll({t:'chat',name:'系統',text:`${old} 改名為 ${nn}`});sendMe(me);}
         break;}
       case 'chat':{const text=String(msg.text||'').slice(0,120);
         if(text)broadcastAll({t:'chat',name:me.name,text});break;}
@@ -528,7 +551,7 @@ setInterval(()=>{
         const homeDist=Math.hypot(m.x-m.homeX,m.y-m.homeY);
         const rangeLimit=m.boss==='abyssBoss'?CFG.boss.rangeCells*CELL:600;
         if(d>36&&homeDist<rangeLimit){
-          const nx=m.x+((target.x-m.x)/d)*9,ny=m.y+((target.y-m.y)/d)*9;
+          const step=90*CFG.tickMs/1000;const nx=m.x+((target.x-m.x)/d)*step,ny=m.y+((target.y-m.y)/d)*step; // 90單位/秒，同原速度
           if(z.kind==='cave'){if(caveWalkable(z,nx,m.y))m.x=nx;if(caveWalkable(z,m.x,ny))m.y=ny;}
           else{m.x=nx;m.y=ny;}
         }else if(d<=44&&now-m.lastAtk>1200){
@@ -546,7 +569,7 @@ setInterval(()=>{
         if(homeDist>=rangeLimit)m.targetId=null;
       }else{
         m.targetId=null;
-        if(Math.random()<0.08){const wx=randInt(-14,14),wy=randInt(-14,14);
+        if(Math.random()<0.8*CFG.tickMs/1000){ const wx=randInt(-14,14),wy=randInt(-14,14);
           const nx=m.x+wx,ny=m.y+wy;
           if(z.kind==='cave'){if(caveWalkable(z,nx,ny)){m.x=nx;m.y=ny;}}
           else if(!inVillage(nx,ny)){m.x=clamp(nx,540,WORLD.w-30);m.y=clamp(ny,40,WORLD.h-40);}
@@ -565,7 +588,7 @@ setInterval(()=>{
     const oh=p.hp,om=p.mp;
     p.hp=Math.min(p.maxHp,p.hp+hpAmt);p.mp=Math.min(p.maxMp,p.mp+mpAmt);
     if(p.hp!==oh||p.mp!==om)send(p,{t:'regen',hp:p.hp-oh,mp:p.mp-om});
-    send(p,meData(p));
+    sendMe(p);
   }
 },CFG.regenMs);
 server.listen(PORT,()=>console.log(`knight-multiplayer listening on ${PORT}, save=${UPSTASH_URL?'upstash':'local-file'}`));

@@ -6,7 +6,7 @@ Muse 內的「騎士傳空間」單人版完全沒動，存檔（Lv.51）不受�
 ## 架構
 - **伺服器**：Node.js + `ws`（免費開源 MIT；已查核：2026-12 有 DoS 安全公告，修復版為 8.23.4，本專案指定 `^8.23.4`，無木馬類負評）。伺服器權威：怪物 AI、戰鬥傷害、經驗/金幣/升級、自然回血回魔（HP 隨機 ceil(等級/2)~等級、MP ceil(等級/10)~ceil(等級/5)，每 5 秒，同單人版公式）都在伺服器算，玩家移動半權威（伺服器限速 218，同單人版速度）。
 - **前端**：Phaser 3（CDN 載入），畫面已升級為單人版同風格（2026-12-20）：AI 生成原創手繪素材（主角銀甲藍紅獅紋罩袍黑披風騎士 4 幀走路＋4 幀揮劍、7 種怪物各 4 幀走路、半木建築/噴泉/路燈/攤位/水井/樹木、泥土/草地/石板/湖水地面），去背對齊腳底後打包成 `public/assets/atlas.webp`（約 507KB）＋`atlas.json`，首載約 0.55MB。村莊安全區（石板地＋建築）+ 野外一張地圖（1600×1200，東南湖泊，越東怪越強：史萊姆→野狼→哥布林→骷髏兵→巨魔→邪惡蜥蜴→黑暗騎士，共 36 隻，數值沿用單人版試算表）、名字/等級/紅色血條、底部 HP/MP 條與經驗金幣、訊息欄左下縮小可捲動、攻擊鈕。**強制橫向**（直向手機整體旋轉填滿，右上「⇄」可切直向，點地座標已校正旋轉）。操作：點地移動、點怪自動走過去打、左半邊拖曳搖桿、WASD/方向鍵、攻擊鈕打最近的怪；攻擊有揮劍動畫、受擊閃紅＋傷害數字。素材原始圖在 `assets-src/`，重新打包跑 `python3 tools/process_assets.py`（不用上傳 assets-src 與 tools）。
-- **同步**：WebSocket 10Hz 廣播狀態，流量小，512MB 免費方案綽綽有餘（幾十人同時玩沒問題）。
+- **同步**：WebSocket 20Hz 廣播狀態（2026-12-20 順暢度優化，見下方），512MB 免費方案綽綽有餘（幾十人同時玩沒問題）。
 
 ## 存檔（重要）
 Render 免費方案本機檔案重啟就消失，所以設計兩層：
@@ -47,3 +47,11 @@ GitHub repo 需更新/新增：`server.js`、`public/index.html`、新增 `publi
 洞穴設計：每層一張伺服器共享隨機地圖，同層玩家互相可見、一起打怪；地圖在伺服器啟動時生成（Render 重啟換新地圖）。
 測試：`KNIGHT_TEST=1 PORT=3100 node server.js` 後 `TEST_URL=ws://localhost:3100 npm run test:full`（需預置高等測試角色，見 test/full-systems.js）。
 部署需上傳：server.js、public/index.html、public/assets/atlas2.webp、public/assets/atlas2.json、README.md、package.json、test/full-systems.js（可選）。
+
+## 順暢度優化（2026-12-20）
+- 伺服器 tick 100ms→50ms（10Hz→20Hz snapshot）；怪物追擊步距與隨機遊走機率同步換算（90 單位/秒、遊走頻率不變），怪物速度/攻擊頻率/傷害數值不變。
+- snapshot 精簡：NPC/洞口/樓梯/洞穴地圖等靜態資料只在進區域第一包送；怪物/玩家名字、種類、上限血量只送一次，之後動態包只送 `[id,x,y,hp,dir]` 陣列。野外穩態每包約 5,452→1,134 bytes，流量約 56→23 KB/秒/人（頻率加倍但流量減半以上）；洞穴地圖不再每包重送。
+- 前端：其他玩家/怪物改時間型插值（兩包之間線性移動）；自己角色本地移動預測（218 單位/秒）＋輕校正，不被伺服器拉回抖動；移動指令 100ms→50ms；小地圖/傳送按鈕更新節流 150ms；名字/血條沒變不重畫。點地/搖桿/攻擊鈕/自動練功/強制橫向滿格維持。
+- `me` 資料內容沒變不重送（regen 每 5 秒）；靜態素材快取加 `immutable` 與 Content-Length（index.html 仍 no-cache）。
+- 存檔格式未改，Upstash 舊存檔相容。測試：`node --check server.js`、前端 JS 語法、`/healthz`、首頁 200、`npm test` 雙客戶端、`npm run test:full` 全系統 17 項皆通過。
+- 部署需上傳：`server.js`、`public/index.html`、`README.md`（`test/two-clients.js`、`test/full-systems.js` 可選，配合新 snapshot 格式）。上傳後 Render Manual Deploy。
