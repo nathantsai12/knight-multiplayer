@@ -15,6 +15,8 @@ const MONSTER_TYPES = [
   { kind: 'wolf', name: '野狼', hp: 88, atk: 11, exp: 42, gold: [14, 28], count: 7, color: '#9a8f85' },
   { kind: 'goblin', name: '哥布林', hp: 145, atk: 16, exp: 70, gold: [25, 48], count: 6, color: '#5a9e4b' },
   { kind: 'skeleton', name: '骷髏兵', hp: 225, atk: 24, exp: 118, gold: [45, 85], count: 5, color: '#e8e4d8' },
+  { kind: 'troll', name: '巨魔', hp: 370, atk: 34, exp: 195, gold: [80, 145], count: 4, color: '#8a5a3b' },
+  { kind: 'lizard', name: '邪惡蜥蜴', hp: 460, atk: 40, exp: 260, gold: [120, 210], count: 3, color: '#4b7a3a' },
   { kind: 'darkKnight', name: '黑暗騎士', hp: 580, atk: 47, exp: 330, gold: [165, 270], count: 2, color: '#3a3f5c' },
 ];
 
@@ -54,10 +56,10 @@ const monsters = new Map();
 function spawnMonster(t) {
   const id = 'm' + (nextId++);
   // 野外生成：避開村莊安全區，越東越強（依種類分區）
-  const zoneX = 560 + MONSTER_TYPES.indexOf(t) * 190;
-  const x = Math.min(WORLD.w - 40, zoneX + Math.random() * 180);
+  const zoneX = 545 + MONSTER_TYPES.indexOf(t) * 148;
+  const x = Math.min(WORLD.w - 40, zoneX + Math.random() * 140);
   const y = 80 + Math.random() * (WORLD.h - 160);
-  monsters.set(id, { id, kind: t.kind, name: t.name, color: t.color, x, y, hp: t.hp, maxHp: t.hp, atk: t.atk, exp: t.exp, gold: t.gold, homeX: x, homeY: y, targetId: null, lastAtk: 0 });
+  monsters.set(id, { id, kind: t.kind, name: t.name, color: t.color, x, y, hp: t.hp, maxHp: t.hp, atk: t.atk, exp: t.exp, gold: t.gold, homeX: x, homeY: y, targetId: null, lastAtk: 0, dir: -1 });
 }
 for (const t of MONSTER_TYPES) for (let i = 0; i < t.count; i++) spawnMonster(t);
 
@@ -66,14 +68,18 @@ const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 const randInt = (lo, hi) => lo + Math.floor(Math.random() * (hi - lo + 1));
 
 // ---------- HTTP ----------
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css' };
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.webp': 'image/webp', '.png': 'image/png' };
 const server = http.createServer((req, res) => {
-  if (req.url === '/healthz') { res.writeHead(200, { 'Content-Type': 'text/plain' }); return res.end('ok'); }
-  const file = req.url === '/' ? 'index.html' : req.url.slice(1);
-  const fp = path.join(__dirname, 'public', path.basename(file));
+  const urlPath = decodeURIComponent(req.url.split('?')[0]);
+  if (urlPath === '/healthz') { res.writeHead(200, { 'Content-Type': 'text/plain' }); return res.end('ok'); }
+  const rel = urlPath === '/' ? 'index.html' : urlPath.slice(1);
+  const fp = path.normalize(path.join(__dirname, 'public', rel));
+  if (!fp.startsWith(path.join(__dirname, 'public'))) { res.writeHead(403); return res.end('forbidden'); }
   fs.readFile(fp, (err, data) => {
     if (err) { res.writeHead(404); return res.end('not found'); }
-    res.writeHead(200, { 'Content-Type': MIME[path.extname(fp)] || 'application/octet-stream' });
+    const ext = path.extname(fp);
+    res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream',
+      'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=86400' });
     res.end(data);
   });
 });
@@ -87,8 +93,8 @@ function broadcast(obj) {
 function snapshot() {
   return {
     t: 'state',
-    players: [...players.values()].map(p => ({ id: p.id, name: p.name, x: Math.round(p.x), y: Math.round(p.y), hp: p.hp, maxHp: p.maxHp, mp: p.mp, maxMp: p.maxMp, level: p.level, gold: p.gold })),
-    monsters: [...monsters.values()].map(m => ({ id: m.id, name: m.name, color: m.color, x: Math.round(m.x), y: Math.round(m.y), hp: m.hp, maxHp: m.maxHp })),
+    players: [...players.values()].map(p => ({ id: p.id, name: p.name, x: Math.round(p.x), y: Math.round(p.y), hp: p.hp, maxHp: p.maxHp, mp: p.mp, maxMp: p.maxMp, level: p.level, exp: p.exp, gold: p.gold, dir: p.dir || 1 })),
+    monsters: [...monsters.values()].map(m => ({ id: m.id, kind: m.kind, name: m.name, x: Math.round(m.x), y: Math.round(m.y), hp: m.hp, maxHp: m.maxHp, dir: m.dir || -1 })),
   };
 }
 
@@ -118,6 +124,7 @@ wss.on('connection', (ws) => {
       const dt = Math.min(0.5, (now - me.lastMove) / 1000); me.lastMove = now;
       const dx = Number(msg.dx) || 0, dy = Number(msg.dy) || 0;
       const len = Math.hypot(dx, dy) || 1;
+      if (dx) me.dir = dx > 0 ? 1 : -1;
       const speed = 218; // 同單人版 playerSpeed
       me.x = Math.max(20, Math.min(WORLD.w - 20, me.x + (dx / len) * speed * dt * (dx || dy ? 1 : 0)));
       me.y = Math.max(20, Math.min(WORLD.h - 20, me.y + (dy / len) * speed * dt * (dx || dy ? 1 : 0)));
@@ -131,7 +138,8 @@ wss.on('connection', (ws) => {
       if (!best) return;
       const dmg = randInt(Math.round(me.atk * 0.8), Math.round(me.atk * 1.25));
       best.hp -= dmg; best.targetId = me.id;
-      broadcast({ t: 'hit', targetId: best.id, dmg, by: me.name });
+      me.dir = best.x >= me.x ? 1 : -1;
+      broadcast({ t: 'hit', targetId: best.id, attackerId: me.id, dmg, by: me.name });
       if (best.hp <= 0) {
         const gold = randInt(best.gold[0], best.gold[1]);
         me.gold += gold; me.exp += best.exp;
@@ -170,12 +178,13 @@ setInterval(() => {
     const target = m.targetId ? players.get(m.targetId) : null;
     if (target && target.hp > 0 && !inVillage(target.x, target.y) && dist(m, target) < 320) {
       const d = dist(m, target);
+      m.dir = target.x >= m.x ? 1 : -1;
       if (d > 34) { m.x += ((target.x - m.x) / d) * 9; m.y += ((target.y - m.y) / d) * 9; }
       else if (now - m.lastAtk > 1200) {
         m.lastAtk = now;
         const dmg = Math.max(1, randInt(Math.round(m.atk * 0.7), m.atk));
         target.hp -= dmg;
-        broadcast({ t: 'hit', targetId: target.id, dmg, by: m.name });
+        broadcast({ t: 'hit', targetId: target.id, attackerId: m.id, dmg, by: m.name });
         if (target.hp <= 0) {
           broadcast({ t: 'chat', name: '系統', text: `${target.name} 被 ${m.name} 打倒，回到村莊` });
           target.x = 290; target.y = 260; target.hp = target.maxHp; target.mp = target.maxMp; m.targetId = null;
@@ -183,7 +192,7 @@ setInterval(() => {
       }
     } else {
       m.targetId = null;
-      if (Math.random() < 0.1) { m.x += randInt(-14, 14); m.y += randInt(-14, 14); }
+      if (Math.random() < 0.1) { const wx = randInt(-14, 14); m.x += wx; m.y += randInt(-14, 14); if (wx) m.dir = wx > 0 ? 1 : -1; }
       m.x = Math.max(540, Math.min(WORLD.w - 30, m.x));
       m.y = Math.max(40, Math.min(WORLD.h - 40, m.y));
     }
