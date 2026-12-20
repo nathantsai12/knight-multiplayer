@@ -135,6 +135,7 @@
 const $=id=>document.getElementById(id);
 let ws,myId,world=null,me=null,state={players:[],monsters:[],drops:[],npcs:[]};
 let keys={},joy=null,moveTarget=null,targetMonster=null,auto=false,sceneRef=null;
+let entityMeta=new Map(),lastMapDraw=0,predDir=null; // 實體靜態資料快取/小地圖節流/自己移動預測方向
 let forcedLandscape=true,bagTab='all',filterSlot=null,selected=null,magnifier=null,lastTap={key:null,t:0};
 const SLOT_NAME={weapon:'武器',armor:'盔甲',helmet:'頭盔',shield:'盾牌',boots:'靴子',accessory:'飾品'};
 const SLOT_ICON={weapon:'🗡️',armor:'🥋',helmet:'⛑️',shield:'🛡️',boots:'🥾',accessory:'💎'};
@@ -213,7 +214,16 @@ $('go').onclick=()=>{const name=$('name').value.trim()||'騎士';
     if(m.t==='welcome'){myId=m.id;world=m.world;log(m.saved?'已讀取存檔，歡迎回來':'新角色建立',1);
       if(sceneRef)sceneRef.buildZone();}
     if(m.t==='me'){me=m;updateHud();renderBag();renderEquip();}
-    if(m.t==='state'){const zoneChanged=state.zone!==m.zone;state=m;updateHud();updatePortal();drawMinimap();
+    if(m.t==='state'){const zoneChanged=state.zone!==m.zone,prev=state;
+      if(zoneChanged)entityMeta.clear();
+      // 伺服器只在進區域第一包送靜態資料（地圖/NPC/樓梯），之後保留上一包
+      if(!('map' in m)&&prev.zone===m.zone){m.map=prev.map;m.npcs=prev.npcs;m.caveEntrance=prev.caveEntrance;m.stairs=prev.stairs;}
+      // 實體名字/種類/上限血量只送一次，動態包與快取合併
+      const merge=list=>(list||[]).map(e=>{if(Array.isArray(e))e={id:e[0],x:e[1],y:e[2],hp:e[3],dir:e[4]};const full={...entityMeta.get(e.id),...e};entityMeta.set(e.id,full);return full;});
+      m.players=merge(m.players);m.monsters=merge(m.monsters);
+      state=m;
+      const nowMs=performance.now();
+      if(zoneChanged||nowMs-lastMapDraw>150){lastMapDraw=nowMs;updatePortal();drawMinimap();}
       if(zoneChanged&&sceneRef)sceneRef.buildZone();}
     if(m.t==='zone'&&sceneRef)sceneRef.zoneDirty=true;
     if(m.t==='chat'){log(m.name+'：'+m.text,m.name==='系統');
@@ -456,7 +466,7 @@ setInterval(()=>{
       dx=drop.x-my.x;dy=drop.y-my.y;
     }else if(mon){
       const d=Math.hypot(mon.x-my.x,mon.y-my.y);
-      if(d<=58){send({t:'attack'});
+      if(d<=58){predDir=null;send({t:'attack'});
         if(Date.now()-lastAutoSkill>6500&&me.mp>=14){lastAutoSkill=Date.now();send({t:'skill',skill:'fireball'});}
         return;}
       dx=mon.x-my.x;dy=mon.y-my.y;
@@ -470,7 +480,7 @@ setInterval(()=>{
     let dest=moveTarget;
     if(targetMonster){const m=state.monsters.find(m=>m.id===targetMonster);
       if(!m)targetMonster=null;
-      else if(Math.hypot(m.x-my.x,m.y-my.y)<=58){send({t:'attack'});return;}
+      else if(Math.hypot(m.x-my.x,m.y-my.y)<=58){predDir=null;send({t:'attack'});return;}
       else dest=m;}
     if(dest){dx=dest.x-my.x;dy=dest.y-my.y;
       if(Math.hypot(dx,dy)<14){moveTarget=null;return;}}
@@ -480,8 +490,9 @@ setInterval(()=>{
     const wp=caveWaypoint(my,dest);
     if(wp){dx=wp.x-my.x;dy=wp.y-my.y;}
   }
-  if(dx||dy)send({t:'move',dx,dy});
-},100);
+  if(dx||dy){send({t:'move',dx,dy});const l=Math.hypot(dx,dy);predDir={x:dx/l,y:dy/l};}
+  else predDir=null;
+},50);
 let _pathCache={key:'',path:null,pi:0,t:0};
 function caveWaypoint(my,dest){
   const map=state.map,cell=map.cell,W=map.w,H=map.h;
@@ -643,24 +654,43 @@ class Scene extends Phaser.Scene{
     const name=this.add.text(0,0,'',{fontSize:'14px',color:'#fff',stroke:'#000',strokeThickness:3,fontStyle:'bold'}).setOrigin(.5,1);
     const bar=this.add.graphics();
     c.add([shadow,sprite,name,bar]);
-    const e={id,c,sprite,name,bar,x:0,y:0,tx:0,ty:0,dir:1,phase:Math.random()*4,atkUntil:0,lungeUntil:0,isPlayer,kind,isNpc};
+    const e={id,c,sprite,name,bar,x:0,y:0,tx:0,ty:0,sx:0,sy:0,t0:0,dur:50,label:'',barRatio:-1,dir:1,phase:Math.random()*4,atkUntil:0,lungeUntil:0,isPlayer,kind,isNpc};
     this.entities.set(id,e);return e;}
   update(time,delta){
     if(!world)return;
     if(this.zoneDirty||this.builtZone!==(state.zone||'field'))this.buildZone();
+    const nowMs=performance.now();
+    const newSnap=state.n!==this.lastSnapN;
+    let snapDur=50;
+    if(newSnap){snapDur=Math.max(40,Math.min(140,nowMs-(this.lastSnapAt||nowMs-50)||50));
+      this.lastSnapAt=nowMs;this.lastSnapN=state.n;}
     const seen=new Set();
     const sync=(list,isPlayer,isNpc)=>{for(const s of list){seen.add(s.id);
       let e=this.entities.get(s.id);
-      if(!e){e=this.makeEntity(s.id,isPlayer,s.kind||s.id,isNpc);e.x=e.tx=s.x;e.y=e.ty=s.y;}
-      e.tx=s.x;e.ty=s.y;e.dir=s.dir||e.dir;e.data=s;
-      e.name.setText(isPlayer?`${s.name} Lv.${s.level}`:s.boss?'👑 '+s.name:s.name);
-      e.name.setColor(isNpc?'#ffe9a0':isPlayer?(s.id===myId?'#aee2ff':'#ffd9a0'):s.boss?'#ffb41e':'#fff');}};
+      if(!e){e=this.makeEntity(s.id,isPlayer,s.kind||s.id,isNpc);e.x=e.tx=e.sx=s.x;e.y=e.ty=e.sy=s.y;}
+      if(newSnap){if(Math.hypot(s.x-e.x,s.y-e.y)>160){e.x=s.x;e.y=s.y;} // 傳送/換區直接定位不滑過去
+        e.sx=e.x;e.sy=e.y;e.tx=s.x;e.ty=s.y;e.t0=nowMs;e.dur=snapDur;}
+      e.dir=s.dir||e.dir;e.data=s;
+      const label=isPlayer?`${s.name} Lv.${s.level}`:s.boss?'👑 '+s.name:s.name;
+      if(e.label!==label){e.label=label;e.name.setText(label);
+        e.name.setColor(isNpc?'#ffe9a0':isPlayer?(s.id===myId?'#aee2ff':'#ffd9a0'):s.boss?'#ffb41e':'#fff');}}};
     sync(state.players,true,false);sync(state.monsters,false,false);sync(state.npcs||[],false,true);
     for(const[id,e]of this.entities){
       if(!seen.has(id)){e.c.destroy();this.entities.delete(id);continue;}
-      const dx=e.tx-e.x,dy=e.ty-e.y,d=Math.hypot(dx,dy),k=Math.min(1,delta/90);
-      e.x+=dx*k;e.y+=dy*k;
-      const moving=d>3;if(moving)e.phase+=delta/130;
+      const prevX=e.x,prevY=e.y;
+      if(id===myId&&predDir){
+        // 自己角色本地預測先動（218單位/秒同伺服器限速），再輕輕往伺服器位置校正，不拉回抖動
+        e.x+=predDir.x*218*delta/1000;e.y+=predDir.y*218*delta/1000;
+        const cx=e.tx-e.x,cy=e.ty-e.y,cd=Math.hypot(cx,cy);
+        if(cd>110){e.x=e.tx;e.y=e.ty;}
+        else if(cd>24){const k=Math.min(1,delta/160);e.x+=cx*k;e.y+=cy*k;}
+      }else{
+        // 時間型插值：在兩包 snapshot 之間線性移動，不一格一格
+        const a=e.dur?Math.min(1,(nowMs-e.t0)/e.dur):1;
+        e.x=e.sx+(e.tx-e.sx)*a;e.y=e.sy+(e.ty-e.sy)*a;
+      }
+      const dx=e.x-prevX,dy=e.y-prevY,d=Math.hypot(dx,dy);
+      const moving=d>0.6;if(moving)e.phase+=delta/130;
       const frame=Math.floor(e.phase)%4,now=performance.now();
       if(e.isPlayer&&now<e.atkUntil)e.sprite.setFrame('knight-atk'+Math.min(3,Math.floor((380-(e.atkUntil-now))/95)));
       else if(e.isPlayer){const vert=moving&&Math.abs(dy)>Math.abs(dx)*1.6;
@@ -673,9 +703,10 @@ class Scene extends Phaser.Scene{
       e.c.setPosition(e.x,e.y).setDepth(e.y);
       const topY=-e.sprite.displayHeight-8;e.name.y=topY-12;
       const bw=e.data.boss?110:e.isPlayer?52:46,ratio=Math.max(0,(e.data.hp??1)/(e.data.maxHp||1));
-      e.bar.clear();
-      if(!e.isNpc){e.bar.fillStyle(0x000000,.65).fillRect(-bw/2-1,topY-10,bw+2,7);
-        e.bar.fillStyle(ratio>.35?0xe8322a:0xff7a1a).fillRect(-bw/2,topY-9,bw*ratio,5);}
+      if(Math.abs(ratio-e.barRatio)>0.001||e.barTop!==topY){e.barRatio=ratio;e.barTop=topY;
+        e.bar.clear();
+        if(!e.isNpc){e.bar.fillStyle(0x000000,.65).fillRect(-bw/2-1,topY-10,bw+2,7);
+          e.bar.fillStyle(ratio>.35?0xe8322a:0xff7a1a).fillRect(-bw/2,topY-9,bw*ratio,5);}}
     }
     // 地面掉落
     const seenD=new Set();
