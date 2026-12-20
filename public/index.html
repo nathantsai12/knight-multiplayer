@@ -4,10 +4,10 @@
 <title>騎士傳 多人版</title>
 <script src="https://cdn.jsdelivr.net/npm/phaser@3.60.0/dist/phaser.min.js"></script>
 <style>
- html,body{margin:0;height:100%;background:#101408;overflow:hidden;font-family:"Microsoft JhengHei",sans-serif;-webkit-user-select:none;user-select:none;touch-action:none}
- #stage{position:absolute;left:50%;top:50%;background:#2a3a1e;overflow:hidden;transform:translate(-50%,-50%)}
+ html,body{margin:0;height:100%;height:100dvh;background:#101408;overflow:hidden;position:fixed;inset:0;font-family:"Microsoft JhengHei",sans-serif;-webkit-user-select:none;user-select:none;touch-action:none}
+ #stage{position:fixed;left:50%;top:50%;background:#2a3a1e;overflow:hidden;transform:translate(-50%,-50%);transform-origin:center center}
  #game{position:absolute;left:0;right:0;top:0;bottom:64px}
- #game canvas{display:block;margin:auto}
+ #game canvas{display:block;margin:0;width:100%!important;height:100%!important}
  #hud{position:absolute;left:0;right:0;bottom:0;height:64px;background:linear-gradient(#3a2f22,#241c12);border-top:2px solid #8a6b3a;display:flex;align-items:center;gap:10px;padding:0 10px;box-sizing:border-box;color:#ffe9c0;z-index:5}
  .bars{flex:0 0 300px;max-width:42%}
  .bar{position:relative;height:17px;background:#1a1208;border:1px solid #c9a45c;border-radius:4px;margin:3px 0;overflow:hidden}
@@ -57,21 +57,49 @@ const $=id=>document.getElementById(id);
 let ws,myId,world=null,state={players:[],monsters:[]},keys={},joy=null,moveTarget=null,targetMonster=null;
 let forcedLandscape=true,sceneRef=null;
 
-// ---------- 強制橫向：直向手機把整個舞台旋轉 90° 填滿 ----------
+// ---------- 強制橫向滿格：直向手機把整個舞台旋轉 90° 填滿可視區 ----------
+const HUD_H=64;
+let stageW=960,stageH=540,viewW=innerWidth,viewH=innerHeight,viewOX=0,viewOY=0,rotated=false;
+function viewportSize(){
+  const vv=window.visualViewport;
+  if(vv)return{w:vv.width,h:vv.height,ox:vv.offsetLeft||0,oy:vv.offsetTop||0};
+  return{w:innerWidth,h:innerHeight,ox:0,oy:0};
+}
 function layout(){
-  const stage=$('stage'),W=innerWidth,H=innerHeight,rot=forcedLandscape&&H>W;
-  stage.style.width=(rot?H:W)+'px'; stage.style.height=(rot?W:H)+'px';
-  stage.style.transform=`translate(-50%,-50%) rotate(${rot?90:0}deg)`;
+  const stage=$('stage'),v=viewportSize();
+  viewW=v.w;viewH=v.h;viewOX=v.ox;viewOY=v.oy;
+  rotated=forcedLandscape&&viewH>viewW;
+  stageW=rotated?viewH:viewW;
+  stageH=rotated?viewW:viewH;
+  stage.style.width=stageW+'px';stage.style.height=stageH+'px';
+  stage.style.left=(viewOX+viewW/2)+'px';stage.style.top=(viewOY+viewH/2)+'px';
+  stage.style.transform=`translate(-50%,-50%) rotate(${rotated?90:0}deg)`;
   $('orientBtn').textContent=forcedLandscape?'⇄ 直向':'⇄ 橫向';
-  if(sceneRef)sceneRef.scale.refresh();
+  resizeGame();
+}
+function resizeGame(){
+  if(!sceneRef||!sceneRef.scale)return;
+  const gw=Math.max(1,Math.round(stageW)),gh=Math.max(1,Math.round(stageH-HUD_H));
+  const dpr=Math.min(window.devicePixelRatio||1,2.5);
+  sceneRef.scale.setGameSize(Math.round(gw*dpr),Math.round(gh*dpr));
+  sceneRef.cameras.main.setSize(Math.round(gw*dpr),Math.round(gh*dpr));
+  const canvas=sceneRef.game.canvas;
+  if(canvas){canvas.style.width=gw+'px';canvas.style.height=gh+'px';}
+  // 相機縮放：可視世界短邊約 540 單位，畫布永遠填滿、不留黑邊
+  const zoom=Math.max(.4,Math.min(2.2,Math.min(gw,gh)/540))*dpr;
+  sceneRef.cameras.main.setZoom(zoom);
 }
 addEventListener('resize',layout);
+addEventListener('orientationchange',()=>setTimeout(layout,60));
+if(window.visualViewport){
+  visualViewport.addEventListener('resize',layout);
+  visualViewport.addEventListener('scroll',layout);
+}
 $('orientBtn').onclick=()=>{forcedLandscape=!forcedLandscape;layout();};
-function toStage(cx,cy){ // 螢幕座標 -> 舞台座標（處理旋轉）
-  const stage=$('stage'),rot=forcedLandscape&&innerHeight>innerWidth;
-  if(!rot)return{x:cx,y:cy};
-  const w=stage.offsetWidth,h=stage.offsetHeight;
-  return{x:w/2+(cy-innerHeight/2),y:h/2-(cx-innerWidth/2)};
+function toStage(cx,cy){ // 螢幕座標 -> 舞台座標（處理旋轉與 visualViewport 偏移）
+  const x=cx-viewOX,y=cy-viewOY;
+  if(!rotated)return{x,y};
+  return{x:stageW/2+(y-viewH/2),y:stageH/2-(x-viewW/2)};
 }
 
 // ---------- 連線 ----------
@@ -81,7 +109,7 @@ function log(s,sys){const d=document.createElement('div');if(sys)d.className='sy
 $('go').onclick=()=>{
   const name=$('name').value.trim()||'騎士';
   localStorage.setItem('knightName',name);
-  $('join').style.display='none';
+  $('join').style.display='none';layout();setTimeout(layout,120);setTimeout(layout,500);
   ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host);
   ws.onopen=()=>ws.send(JSON.stringify({t:'join',name}));
   ws.onmessage=e=>{const m=JSON.parse(e.data);
@@ -132,7 +160,7 @@ class Scene extends Phaser.Scene{
   constructor(){super('game');this.entities=new Map();this.worldBuilt=false;}
   preload(){this.load.atlas('atlas','assets/atlas.webp','assets/atlas.json');}
   create(){
-    sceneRef=this;$('loading').style.display='none';
+    sceneRef=this;$('loading').style.display='none';layout();
     this.cameras.main.setBackgroundColor('#5d7a3a');
     if(world)this.buildWorld();
     this.setupPointer();
@@ -186,10 +214,9 @@ class Scene extends Phaser.Scene{
       if(!down)return;
       if(!down.joy&&Date.now()-down.t<400){ // 點地/點怪
         const p=toStage(e.clientX,e.clientY),cam=this.cameras.main;
-        const gw=stage.offsetWidth,gh=stage.offsetHeight-64;
-        const fit=Math.min(gw/960,gh/540),dw=960*fit,dh=540*fit;
-        const sx=(p.x-(gw-dw)/2)/fit,sy=(p.y-(gh-dh)/2)/fit;
-        const wx=cam.scrollX+sx/cam.zoom,wy=cam.scrollY+sy/cam.zoom;
+        const dpr=Math.min(window.devicePixelRatio||1,2.5);
+        const wp=cam.getWorldPoint(p.x*dpr,p.y*dpr);
+        const wx=wp.x,wy=wp.y;
         const m=state.monsters.filter(m=>Math.hypot(m.x-wx,m.y-wy)<58)
           .sort((a,b)=>Math.hypot(a.x-wx,a.y-wy)-Math.hypot(b.x-wx,b.y-wy))[0];
         if(m){targetMonster=m.id;moveTarget=null;this.flashMarker(m.x,m.y,0xff5544);}
@@ -274,8 +301,12 @@ class Scene extends Phaser.Scene{
     if(me)this.cameras.main.centerOn(me.x,me.y);
   }
 }
-new Phaser.Game({type:Phaser.AUTO,parent:'game',width:960,height:540,
-  scale:{mode:Phaser.Scale.FIT,autoCenter:Phaser.Scale.CENTER_BOTH},
+layout();
+const initGW=Math.max(1,Math.round(stageW)),initGH=Math.max(1,Math.round(stageH-HUD_H));
+const initDpr=Math.min(window.devicePixelRatio||1,2.5);
+new Phaser.Game({type:Phaser.AUTO,parent:'game',
+  width:Math.round(initGW*initDpr),height:Math.round(initGH*initDpr),
+  scale:{mode:Phaser.Scale.NONE,autoRound:true},
   scene:Scene,backgroundColor:'#5d7a3a',render:{antialias:true}});
 layout();
 </script></body></html>
