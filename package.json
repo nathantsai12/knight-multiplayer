@@ -1,0 +1,1 @@
+{"name":"knight-multiplayer","version":"0.1.0","private":true,"type":"commonjs","scripts":{"start":"node server.js","test":"node test/two-clients.js"},"engines":{"node":">=20"},"dependencies":{"ws":"^8.23.4"}}
