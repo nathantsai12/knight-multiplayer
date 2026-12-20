@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="zh-Hant"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>騎士傳 多人試玩版</title>
+<script src="https://cdn.jsdelivr.net/npm/phaser@3.60.0/dist/phaser.min.js"></script>
+<style>
+ html,body{margin:0;height:100%;background:#1a2b1a;overflow:hidden;font-family:sans-serif}
+ #bar{position:fixed;left:0;right:0;bottom:0;background:rgba(20,20,20,.88);color:#fff;padding:6px;display:flex;gap:6px;z-index:10}
+ #log{flex:1;height:54px;overflow-y:auto;font-size:13px;line-height:1.35}
+ #chat{width:38%;font-size:15px} button{font-size:15px;padding:8px 14px}
+ #join{position:fixed;inset:0;background:rgba(0,0,0,.75);color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;z-index:20}
+ #join input{font-size:18px;padding:8px;text-align:center}
+</style></head><body>
+<div id="join"><h2>⚔️ 騎士傳 多人試玩版</h2>
+<div>輸入名字，朋友用同一個連結進來就能一起玩</div>
+<input id="name" maxlength="12" placeholder="你的名字"><button id="go">進入遊戲</button>
+<div style="font-size:13px;opacity:.8">第一次開啟若等很久，是伺服器休眠喚醒中（約 1 分鐘）</div></div>
+<div id="bar"><div id="log"></div><input id="chat" maxlength="120" placeholder="聊天…"><button id="atk">⚔️ 攻擊</button></div>
+<script>
+let ws, myId, world, state={players:[],monsters:[]}, keys={}, joy=null;
+const logEl=document.getElementById('log');
+function log(s){const d=document.createElement('div');d.textContent=s;logEl.appendChild(d);logEl.scrollTop=1e9;}
+document.getElementById('go').onclick=()=>{
+  const name=document.getElementById('name').value.trim()||'騎士';
+  document.getElementById('join').style.display='none';
+  ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host);
+  ws.onopen=()=>ws.send(JSON.stringify({t:'join',name}));
+  ws.onmessage=e=>{const m=JSON.parse(e.data);
+    if(m.t==='welcome'){myId=m.id;world=m.world;log(m.saved?'已讀取存檔':'新角色建立');}
+    if(m.t==='state')state=m;
+    if(m.t==='chat')log(m.name+'：'+m.text);
+    if(m.t==='hit'&&m.targetId===myId)log(m.by+' 打你 '+m.dmg);
+  };
+  ws.onclose=()=>log('連線中斷，請重新整理');
+};
+document.getElementById('atk').onclick=()=>ws&&ws.send(JSON.stringify({t:'attack'}));
+document.getElementById('chat').addEventListener('keydown',e=>{
+  if(e.key==='Enter'&&e.target.value.trim()){ws.send(JSON.stringify({t:'chat',text:e.target.value.trim()}));e.target.value='';}});
+addEventListener('keydown',e=>keys[e.key.toLowerCase()]=1);
+addEventListener('keyup',e=>keys[e.key.toLowerCase()]=0);
+setInterval(()=>{ if(!ws||ws.readyState!==1)return;
+  let dx=(keys['d']||keys['arrowright']?1:0)-(keys['a']||keys['arrowleft']?1:0);
+  let dy=(keys['s']||keys['arrowdown']?1:0)-(keys['w']||keys['arrowup']?1:0);
+  if(joy){dx=joy.dx;dy=joy.dy;}
+  if(dx||dy)ws.send(JSON.stringify({t:'move',dx,dy}));
+},100);
+
+class Scene extends Phaser.Scene{
+  create(){
+    this.g=this.add.graphics(); this.labels=new Map();
+    // 觸控搖桿：按住畫面拖曳方向移動，點怪附近按攻擊鈕
+    this.input.on('pointerdown',p=>{this.joyStart={x:p.x,y:p.y};});
+    this.input.on('pointermove',p=>{ if(this.joyStart&&p.isDown){
+      const dx=p.x-this.joyStart.x,dy=p.y-this.joyStart.y;
+      joy=Math.hypot(dx,dy)>12?{dx,dy}:null; }});
+    this.input.on('pointerup',()=>{joy=null;this.joyStart=null;});
+  }
+  label(id,text,x,y,color){
+    let t=this.labels.get(id);
+    if(!t){t=this.add.text(0,0,'',{fontSize:'13px',color:'#fff',stroke:'#000',strokeThickness:3}).setOrigin(.5,1);this.labels.set(id,t);}
+    t.setText(text).setPosition(x,y).setColor(color||'#fff'); t.seen=1;
+  }
+  update(){
+    if(!world)return;
+    const me=state.players.find(p=>p.id===myId);
+    const camX=me?Phaser.Math.Clamp(me.x-this.scale.width/2,0,Math.max(0,world.w-this.scale.width)):0;
+    const camY=me?Phaser.Math.Clamp(me.y-this.scale.height/2,0,Math.max(0,world.h-this.scale.height)):0;
+    const g=this.g; g.clear();
+    g.fillStyle(0x8a6b45).fillRect(-camX,-camY,world.w,world.h);            // 野外泥土
+    const v=world.village;
+    g.fillStyle(0xb8a888).fillRect(v.x-camX,v.y-camY,v.w,v.h);              // 村莊安全區
+    g.lineStyle(3,0xffd700).strokeRect(v.x-camX,v.y-camY,v.w,v.h);
+    for(const t of this.labels.values())t.seen=0;
+    this.label('village','🏠 村莊安全區',v.x+v.w/2-camX,v.y+24-camY,'#ffe9a0');
+    for(const m of state.monsters){
+      const x=m.x-camX,y=m.y-camY;
+      g.fillStyle(Phaser.Display.Color.HexStringToColor(m.color).color).fillCircle(x,y,16);
+      g.fillStyle(0x000000).fillRect(x-18,y-30,36,5);
+      g.fillStyle(0xff3333).fillRect(x-18,y-30,36*Math.max(0,m.hp/m.maxHp),5);
+      this.label(m.id,m.name,x,y-32);
+    }
+    for(const p of state.players){
+      const x=p.x-camX,y=p.y-camY;
+      g.fillStyle(p.id===myId?0x3b6fd4:0xd43b3b).fillCircle(x,y,15);
+      g.lineStyle(2,0xffffff).strokeCircle(x,y,15);
+      g.fillStyle(0x000000).fillRect(x-20,y-34,40,6);
+      g.fillStyle(0xff3333).fillRect(x-20,y-34,40*Math.max(0,p.hp/p.maxHp),6);
+      this.label(p.id,`${p.name} Lv.${p.level} 💰${p.gold}`,x,y-36,p.id===myId?'#aee2ff':'#ffd2d2');
+    }
+    for(const [id,t] of this.labels)if(!t.seen){t.destroy();this.labels.delete(id);}
+  }
+}
+new Phaser.Game({type:Phaser.AUTO,parent:document.body,scale:{mode:Phaser.Scale.RESIZE},scene:Scene,backgroundColor:'#1a2b1a'});
+</script></body></html>
