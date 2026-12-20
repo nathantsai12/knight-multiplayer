@@ -40,3 +40,10 @@ GitHub repo 需更新/新增：`server.js`、`public/index.html`、新增 `publi
 4. **Boss 與洞穴**：深淵魔王真實時間重生、冒險洞穴 5 層隨機地圖（多人同層同步）、傳送卷軸。
 5. **GM 後台**：把單人版 GM 分頁設定搬到伺服器端，數值與 Google 試算表同步流程沿用。
 6. **帳號**：目前用名字辨識角色（同名會共用存檔），正式版加密碼或 Google 登入。
+
+## 全系統同步版（2026-12-20，待添財說上傳改版才部署）
+除 GM 後台外，全部系統同步 Muse 單機版：裝備六欄/掉落/背包80格/篩選/賣錢、衝裝（武卷1000/防卷500、+6安全、失敗消失、放大鏡）、技能（強力一擊/火球2x2/治癒/藥水）、NPC（治療師/藥水商人/村長/卷軸商人阿嵐）、自動練功、深淵魔王（真實時間倒數360分重生、半徑50格）、冒險洞穴5層（同層共享隨機地圖、玩家互相可見、baseMult×3每層+50%、墮落天使每深一層掉寶+0.1%、上下樓按按鈕、傳送卷軸雙擊隨機落點避出入口+1秒無敵）、設定齒輪/小地圖/低血閃紅/回村/改名、音樂音效（WebAudio原創合成、開關音量、切背景停止）、Upstash完整存檔（裝備/背包/卷軸/位置/洞穴樓層/Boss倒數，舊存檔相容）。
+數值為 GM 生效值（掉裝率1%等），集中在 server.js CFG；GM 後台不做。
+洞穴設計：每層一張伺服器共享隨機地圖，同層玩家互相可見、一起打怪；地圖在伺服器啟動時生成（Render 重啟換新地圖）。
+測試：`KNIGHT_TEST=1 PORT=3100 node server.js` 後 `TEST_URL=ws://localhost:3100 npm run test:full`（需預置高等測試角色，見 test/full-systems.js）。
+部署需上傳：server.js、public/index.html、public/assets/atlas2.webp、public/assets/atlas2.json、README.md、package.json、test/full-systems.js（可選）。
